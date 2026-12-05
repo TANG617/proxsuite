@@ -536,19 +536,31 @@ global_dual_residual(Results<T>& qpresults,
   ruiz.unscale_dual_in_place_in(
     VectorViewMut<T>{ from_eigen, qpresults.z.head(qpmodel.n_in) });
 
-  // The support function depends on the multiplier sign, not the previous
-  // Newton active set (which can be stale after a warm update).
-  T zu =
-    helpers::positive_part(qpresults.z.head(qpmodel.n_in))
-      .dot(helpers::at_most(qpmodel.u, helpers::infinite_bound<T>::value()));
-  rhs_duality_gap = std::max(rhs_duality_gap, std::abs(zu));
-  duality_gap += zu;
-
-  T zl =
-    helpers::negative_part(qpresults.z.head(qpmodel.n_in))
-      .dot(helpers::at_least(qpmodel.l, -helpers::infinite_bound<T>::value()));
-  rhs_duality_gap = std::max(rhs_duality_gap, std::abs(zl));
-  duality_gap += zl;
+  // Evaluate the support function only on finite sides. Unsupported signs
+  // belong to dual infeasibility; multiplying their roundoff by the infinite
+  // bound sentinel makes an otherwise converged warm update's gap meaningless.
+  const auto support =
+    [&](const auto& z, const auto& lower, const auto& upper) {
+      T positive(0), negative(0);
+      const T infinity = helpers::infinite_bound<T>::value();
+      for (isize i = 0; i < z.size(); ++i) {
+        if (z(i) > T(0)) {
+          if (upper(i) < infinity)
+            positive += z(i) * upper(i);
+          else
+            dual_feasibility_lhs = std::max(dual_feasibility_lhs, z(i));
+        } else if (z(i) < T(0)) {
+          if (lower(i) > -infinity)
+            negative += z(i) * lower(i);
+          else
+            dual_feasibility_lhs = std::max(dual_feasibility_lhs, -z(i));
+        }
+      }
+      rhs_duality_gap = std::max(rhs_duality_gap, std::abs(positive));
+      rhs_duality_gap = std::max(rhs_duality_gap, std::abs(negative));
+      duality_gap += positive + negative;
+    };
+  support(qpresults.z.head(qpmodel.n_in), qpmodel.l, qpmodel.u);
 
   ruiz.scale_dual_in_place_in(
     VectorViewMut<T>{ from_eigen, qpresults.z.head(qpmodel.n_in) });
@@ -557,17 +569,7 @@ global_dual_residual(Results<T>& qpresults,
     ruiz.unscale_box_dual_in_place_in(
       VectorViewMut<T>{ from_eigen, qpresults.z.tail(qpmodel.dim) });
 
-    zu = helpers::positive_part(qpresults.z.tail(qpmodel.dim))
-           .dot(helpers::at_most(qpmodel.u_box,
-                                 helpers::infinite_bound<T>::value()));
-    rhs_duality_gap = std::max(rhs_duality_gap, std::abs(zu));
-    duality_gap += zu;
-
-    zl = helpers::negative_part(qpresults.z.tail(qpmodel.dim))
-           .dot(helpers::at_least(qpmodel.l_box,
-                                  -helpers::infinite_bound<T>::value()));
-    rhs_duality_gap = std::max(rhs_duality_gap, std::abs(zl));
-    duality_gap += zl;
+    support(qpresults.z.tail(qpmodel.dim), qpmodel.l_box, qpmodel.u_box);
 
     ruiz.scale_box_dual_in_place_in(
       VectorViewMut<T>{ from_eigen, qpresults.z.tail(qpmodel.dim) });

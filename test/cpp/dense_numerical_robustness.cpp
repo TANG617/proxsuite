@@ -1,6 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
-#include <proxsuite/proxqp/dense/dense.hpp>
 #include <limits>
+#include <proxsuite/proxqp/dense/dense.hpp>
 
 using namespace proxsuite::proxqp;
 using Vec = Eigen::VectorXd;
@@ -38,6 +38,7 @@ TEST_CASE("Line search preserves finite negative directions at machine epsilon",
       q.work.z_prev.setZero();
       q.work.dw_aug.setZero();
       q.work.dw_aug[0] = dx;
+      q.work.dual_residual_scaled = g;
       q.work.Hdx.setConstant(dx);
       q.work.Adx.setZero();
       q.work.Cdx.setConstant(dx);
@@ -251,4 +252,84 @@ TEST_CASE(
   REQUIRE(std::abs(q.results.x[0] - lo[1]) < 1e-9);
   REQUIRE(std::abs(q.results.info.duality_gap) <= 1e-10);
   REQUIRE(q.results.info.iter <= 32 * 32);
+}
+
+TEST_CASE("Unbounded sides report unsupported dual signs without infinite gap",
+          "[dense]")
+{
+  for (bool box : { false, true }) {
+    for (double z : { -1., -1e-20, 1e-20, 1. }) {
+      dense::QP<double> q(1, 0, box ? 0 : 1, box, DenseBackend::PrimalDualLDLT);
+      Mat H = Mat::Identity(1, 1), C = H;
+      Vec g = Vec::Constant(1, -z);
+      Vec hi =
+        Vec::Constant(1, proxsuite::helpers::infinite_bound<double>::value());
+      Vec lo = -hi;
+      if (box)
+        q.init(H,
+               g,
+               proxsuite::nullopt,
+               proxsuite::nullopt,
+               proxsuite::nullopt,
+               proxsuite::nullopt,
+               proxsuite::nullopt,
+               lo,
+               hi,
+               false);
+      else
+        q.init(H, g, proxsuite::nullopt, proxsuite::nullopt, C, lo, hi, false);
+      q.results.x.setZero();
+      q.results.z.setConstant(z);
+      double residual, rhs0, rhs1, rhs3, gap_rhs, gap;
+      dense::global_dual_residual(q.results,
+                                  q.work,
+                                  q.model,
+                                  box,
+                                  q.ruiz,
+                                  residual,
+                                  rhs0,
+                                  rhs1,
+                                  rhs3,
+                                  gap_rhs,
+                                  gap,
+                                  HessianType::Dense);
+      REQUIRE(residual == std::abs(z));
+      REQUIRE(gap == 0.);
+    }
+  }
+}
+
+TEST_CASE("Tight overlapping preservation rows retain a descending Newton step",
+          "[dense]")
+{
+  for (double cost : { 1., 100. }) {
+    dense::QP<double> q(3, 0, 4, true, DenseBackend::PrimalDualLDLT);
+    q.settings.initial_guess = InitialGuessStatus::NO_INITIAL_GUESS;
+    q.settings.check_duality_gap = true;
+    q.settings.eps_abs = q.settings.eps_duality_gap_abs = 1e-10;
+    q.settings.default_rho = 1e-8;
+    q.settings.max_iter = 1000;
+    q.settings.max_iter_in = 32;
+    Mat H = Mat::Identity(3, 3) * 1e-8;
+    H(0, 0) += 1.;
+    H(1, 1) += cost;
+    Vec g = Vec::Zero(3);
+    g[2] = -1e-8;
+    Mat C(4, 3);
+    C << 1, 1, -1, 1, 1, -1, 0, 0, 1, 0, 0, 1;
+    Vec lo(4), hi(4), lb(3), ub(3);
+    lo << -5e-8, -5e-8, 0, 1 - 5e-8;
+    hi << 5e-8, 5e-8, 1, 1 + 5e-8;
+    ub << (cost == 1. ? .3 : 2.), 2.,
+      proxsuite::helpers::infinite_bound<double>::value();
+    lb = -ub;
+    q.init(
+      H, g, proxsuite::nullopt, proxsuite::nullopt, C, lo, hi, lb, ub, true);
+    q.solve();
+    REQUIRE(q.results.info.status == QPSolverOutput::PROXQP_SOLVED);
+    const double expected = cost == 1. ? .3 : 100. / 101.;
+    REQUIRE(std::abs(q.results.x[0] - expected) < 1e-6);
+    REQUIRE(std::abs(q.results.x[1] - (1. - expected)) < 1e-6);
+    REQUIRE(std::abs(q.results.info.duality_gap) <= 1e-10);
+  }
 }

@@ -1314,8 +1314,8 @@ qp_solve( //
         ruiz.scale_primal_in_place(
           { proxsuite::proxqp::from_eigen,
             qpresults
-              .x }); // meaningful for when there is an upate of the model and
-                     // one wants to warm start with previous result
+              .x }); // meaningful for when there is an upate of the model
+                     // and one wants to warm start with previous result
         ruiz.scale_dual_in_place_eq(
           { proxsuite::proxqp::from_eigen, qpresults.y });
         ruiz.scale_dual_in_place_in(
@@ -1374,8 +1374,8 @@ qp_solve( //
         ruiz.scale_primal_in_place(
           { proxsuite::proxqp::from_eigen,
             qpresults
-              .x }); // meaningful for when there is an upate of the model and
-                     // one wants to warm start with previous result
+              .x }); // meaningful for when there is an upate of the model
+                     // and one wants to warm start with previous result
         ruiz.scale_dual_in_place_eq(
           { proxsuite::proxqp::from_eigen, qpresults.y });
         ruiz.scale_dual_in_place_in(
@@ -1789,6 +1789,12 @@ qp_solve( //
       new_bcl_mu_eq_inv =
         std::min(qpresults.info.mu_eq_inv * qpsettings.mu_update_inv_factor,
                  qpsettings.mu_max_eq_inv);
+      // Leave a margin below the outer tolerance for the inner Newton
+      // solve while complementarity is still outstanding. Driving this
+      // tolerance down with mu itself can over-solve an ill-conditioned
+      // KKT system far below floating-point accuracy.
+      bcl_eta_in =
+        std::min(bcl_eta_in, eps_in_min * qpsettings.mu_update_factor);
     }
 
     /// effective mu upddate

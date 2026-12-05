@@ -92,32 +92,10 @@ gpdal_derivative_results(const Model<T>& qpmodel,
   qpwork.err.segment(qpmodel.dim, qpmodel.n_eq) =
     qpwork.Adx -
     qpwork.dw_aug.segment(qpmodel.dim, qpmodel.n_eq) * qpresults.info.mu_eq;
-  a +=
-    qpwork.err.segment(qpmodel.dim, qpmodel.n_eq).squaredNorm() *
-    qpresults.info
-      .mu_eq_inv; // contains now: a = dx.dot(H.dot(dx)) + rho * norm(dx)**2 +
+  a += qpwork.err.segment(qpmodel.dim, qpmodel.n_eq).squaredNorm() *
+       qpresults.info.mu_eq_inv; // contains now: a = dx.dot(H.dot(dx)) + rho *
+                                 // norm(dx)**2 +
   // (mu_eq_inv) * norm(Adx)**2 + mu_eq_inv * norm(Adx-dy*mu_eq)**2
-  qpwork.err.head(qpmodel.dim) =
-    qpresults.info.rho * (qpresults.x - qpwork.x_prev) + qpwork.g_scaled;
-  T b(qpresults.x.dot(qpwork.Hdx) +
-      (qpwork.err.head(qpmodel.dim)).dot(qpwork.dw_aug.head(qpmodel.dim)) +
-      qpresults.info.mu_eq_inv *
-        (qpwork.Adx)
-          .dot(qpresults.se +
-               qpresults.y * qpresults.info.mu_eq)); // contains now: b =
-                                                     // dx.dot(H.dot(x) +
-                                                     // rho*(x-xe) +  g)  +
-  // mu_eq_inv * Adx.dot(res_eq)
-
-  qpwork.rhs.segment(qpmodel.dim, qpmodel.n_eq) = qpresults.se;
-  b += qpresults.info.mu_eq_inv *
-       qpwork.err.segment(qpmodel.dim, qpmodel.n_eq)
-         .dot(qpwork.rhs.segment(
-           qpmodel.dim,
-           qpmodel.n_eq)); // contains now: b = dx.dot(H.dot(x) + rho*(x-xe)
-  // +  g)  + mu_eq_inv * Adx.dot(res_eq) + nu*mu_eq_inv *
-  // (Adx-dy*mu_eq).dot(res_eq-y*mu_eq)
-
   // derive Cdx_act
   qpwork.err.tail(n_constraints) =
     ((qpwork.primal_residual_in_scaled_up_plus_alphaCdx.array() > T(0.)) ||
@@ -143,21 +121,15 @@ gpdal_derivative_results(const Model<T>& qpmodel,
       .select(qpresults.si,
               Eigen::Matrix<T, Eigen::Dynamic, 1>::Zero(n_constraints));
 
-  b +=
-    qpresults.info.mu_in_inv *
-    qpwork.active_part_z.dot(qpwork.err.tail(n_constraints)) /
-    qpsettings.alpha_gpdal; // contains now: b = dx.dot(H.dot(x) + rho*(x-xe) +
-  // g)  + mu_eq_inv * Adx.dot(res_eq) + nu*mu_eq_inv *
-  // (Adx-dy*mu_eq).dot(res_eq-y*mu_eq) + mu_in
-  // * dw_act.dot([w-u]_+ + [w-l]--) / alpha_gpdal
-
-  // contains now b =  dx.dot(H.dot(x) + rho*(x-xe) +  g)  + mu_eq_inv *
-  // Adx.dot(res_eq) + nu*mu_eq_inv * (Adx-dy*mu_eq).dot(res_eq-y*mu_eq) +
-  // mu_in_inv
-  // * Cdx_act.dot([Cx-u+ze*mu_in]_+ + [Cx-l+ze*mu_in]--) + nu*mu_in_inv
-  // (Cdx_act-dz*mu_in).dot([Cx-u+ze*mu_in]_+ + [Cx-l+ze*mu_in]-- - z*mu_in)
-  b += qpresults.info.mu_in * (1. - qpsettings.alpha_gpdal) *
-       qpwork.dw_aug.tail(n_constraints).dot(qpresults.z);
+  // Form the directional derivative from KKT residuals. The expanded
+  // objective and constraint terms can cancel at small proximal penalties.
+  T b = qpwork.dw_aug.head(qpmodel.dim).dot(qpwork.dual_residual_scaled);
+  b += (T(2) * qpresults.info.mu_eq_inv * qpwork.Adx -
+        qpwork.dw_aug.segment(qpmodel.dim, qpmodel.n_eq))
+         .dot(qpresults.se);
+  b += qpwork.Cdx.dot(qpwork.active_part_z *
+                        (qpresults.info.mu_in_inv / qpsettings.alpha_gpdal) -
+                      qpresults.z);
 
   return {
     a,
@@ -225,35 +197,6 @@ primal_dual_derivative_results(const Model<T>& qpmodel,
        qpresults.info
          .nu; // contains now: a = dx.dot(H.dot(dx)) + rho * norm(dx)**2 +
   // (mu_eq_inv) * norm(Adx)**2 + nu*mu_eq_inv * norm(Adx-dy*mu_eq)**2
-  qpwork.err.head(qpmodel.dim) =
-    qpresults.info.rho * (qpresults.x - qpwork.x_prev) + qpwork.g_scaled;
-  // T b(qpresults.x.dot(qpwork.Hdx) +
-  //     (qpwork.err.head(qpmodel.dim)).dot(qpwork.dw_aug.head(qpmodel.dim)) +
-  //     qpresults.info.mu_eq_inv *
-  //       (qpwork.Adx)
-  //         .dot(qpwork.primal_residual_eq_scaled +
-  //              qpresults.y * qpresults.info.mu_eq)); // contains now: b =
-  //                                                    // dx.dot(H.dot(x) +
-  //                                                    // rho*(x-xe) +  g)  +
-
-  T b(qpresults.x.dot(qpwork.Hdx) +
-      (qpwork.err.head(qpmodel.dim)).dot(qpwork.dw_aug.head(qpmodel.dim)) +
-      qpresults.info.mu_eq_inv *
-        (qpwork.Adx)
-          .dot(qpresults.se +
-               qpresults.y * qpresults.info.mu_eq)); // contains now: b =
-                                                     // dx.dot(H.dot(x) +
-                                                     // rho*(x-xe) +  g)  +
-  // mu_eq_inv * Adx.dot(res_eq)
-  qpwork.rhs.segment(qpmodel.dim, qpmodel.n_eq) = qpresults.se;
-  b += qpresults.info.nu * qpresults.info.mu_eq_inv *
-       qpwork.err.segment(qpmodel.dim, qpmodel.n_eq)
-         .dot(qpwork.rhs.segment(
-           qpmodel.dim,
-           qpmodel.n_eq)); // contains now: b = dx.dot(H.dot(x) + rho*(x-xe)
-  // +  g)  + mu_eq_inv * Adx.dot(res_eq) + nu*mu_eq_inv *
-  // (Adx-dy*mu_eq).dot(res_eq-y*mu_eq)
-
   // derive Cdx_act
   qpwork.err.tail(n_constraints) =
     ((qpwork.primal_residual_in_scaled_up_plus_alphaCdx.array() > T(0.)) ||
@@ -277,13 +220,6 @@ primal_dual_derivative_results(const Model<T>& qpmodel,
       .select(qpresults.si,
               Eigen::Matrix<T, Eigen::Dynamic, 1>::Zero(n_constraints));
 
-  b += qpresults.info.mu_in_inv *
-       qpwork.active_part_z.dot(qpwork.err.tail(
-         n_constraints)); // contains now: b = dx.dot(H.dot(x) + rho*(x-xe) +
-  // g)  + mu_eq_inv * Adx.dot(res_eq) + nu*mu_eq_inv *
-  // (Adx-dy*mu_eq).dot(res_eq-y*mu_eq) + mu_in
-  // * Cdx_act.dot([Cx-u+ze/mu]_+ + [Cx-l+ze*mu_in]--)
-
   // derive Cdx_act - dz*mu_in
   qpwork.err.tail(n_constraints) -=
     qpwork.dw_aug.tail(n_constraints) * qpresults.info.mu_in;
@@ -300,8 +236,13 @@ primal_dual_derivative_results(const Model<T>& qpmodel,
   // mu_in_inv
   // * Cdx_act.dot([Cx-u+ze*mu_in]_+ + [Cx-l+ze*mu_in]--) + nu*mu_in_inv
   // (Cdx_act-dz*mu_in).dot([Cx-u+ze*mu_in]_+ + [Cx-l+ze*mu_in]-- - z*mu_in)
-  b += qpresults.info.nu * qpresults.info.mu_in_inv *
-       qpwork.err.tail(n_constraints).dot(qpwork.active_part_z);
+  T b = qpwork.dw_aug.head(qpmodel.dim).dot(qpwork.dual_residual_scaled);
+  b += ((T(1) + qpresults.info.nu) * qpresults.info.mu_eq_inv * qpwork.Adx -
+        qpresults.info.nu * qpwork.dw_aug.segment(qpmodel.dim, qpmodel.n_eq))
+         .dot(qpresults.se);
+  b += ((T(1) + qpresults.info.nu) * qpresults.info.mu_in_inv * qpwork.Cdx -
+        qpresults.info.nu * qpwork.dw_aug.tail(n_constraints))
+         .dot(qpwork.active_part_z);
 
   return {
     a,

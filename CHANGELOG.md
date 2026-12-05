@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Fixed
+- Evaluate line-search slopes from KKT residuals to avoid cancellation near convergence.
+- Treat unsupported multiplier signs on unbounded sides as dual infeasibility, rather than multiplying them by infinite bounds in the gap.
 - Reduce dual proximal penalties when requested gap convergence stalls on narrow overlapping bounds.
 - Compute dense duality gaps from multiplier signs instead of stale active-set masks.
 - Avoid cancellation and non-finite breakpoints in dense primal-dual line search, and handle zero directions.
