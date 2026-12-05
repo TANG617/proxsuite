@@ -7,6 +7,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Fixed
+- Reduce dual proximal penalties when requested gap convergence stalls on narrow overlapping bounds.
+- Compute dense duality gaps from multiplier signs instead of stale active-set masks.
+- Avoid cancellation and non-finite breakpoints in dense primal-dual line search, and handle zero directions.
+- Count dense inner Newton attempts without an extra iteration on budget exhaustion.
+- Report `PROXQP_NUMERICAL_ERROR` on invalid dense factors, directions, steps, iterates or residuals; discard failed warm state on subsequent solve/update.
 - Correct dense PrimalLDLT right-hand-side elimination and dual back-substitution, including scaled box constraints.
 - Correct lower-bound signs in dense primal infeasibility certificates for general inequalities and box constraints.
 

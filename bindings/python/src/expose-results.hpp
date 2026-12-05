@@ -28,6 +28,7 @@ exposeResults(nanobind::module_ m)
            QPSolverOutput::PROXQP_SOLVED_CLOSEST_PRIMAL_FEASIBLE)
     .value("PROXQP_DUAL_INFEASIBLE", QPSolverOutput::PROXQP_DUAL_INFEASIBLE)
     .value("PROXQP_NOT_RUN", QPSolverOutput::PROXQP_NOT_RUN)
+    .value("PROXQP_NUMERICAL_ERROR", QPSolverOutput::PROXQP_NUMERICAL_ERROR)
     .export_values();
 
   ::nanobind::class_<Info<T>>(m, "Info")

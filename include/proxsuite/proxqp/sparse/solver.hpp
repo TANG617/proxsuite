@@ -1654,6 +1654,10 @@ qp_solve(Results<T>& results,
                   << "Solved closest primal feasible" << std::endl;
         break;
       }
+      case QPSolverOutput::PROXQP_NUMERICAL_ERROR: {
+        std::cout << "status:         Numerical error" << std::endl;
+        break;
+      }
       case QPSolverOutput::PROXQP_NOT_RUN: {
         std::cout << "status:         "
                   << "Solver not run" << std::endl;

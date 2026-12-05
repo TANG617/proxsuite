@@ -26,6 +26,24 @@ namespace proxsuite {
 namespace proxqp {
 namespace dense {
 
+// Check the actual pivots, not a residual reduction which can hide NaNs.
+// A zero pivot cannot be used by either dense backend.
+template<typename T>
+bool
+valid_factorization(const Workspace<T>& work)
+{
+  return work.ldl.dim() > 0 && work.ldl.d().allFinite() &&
+         (work.ldl.d().array() != T(0)).all();
+}
+
+template<typename T>
+bool
+finite_iterate(const Results<T>& results)
+{
+  return results.x.allFinite() && results.y.allFinite() &&
+         results.z.allFinite();
+}
+
 /*!
  * Performs a refactorization of the KKT matrix used by the solver.
  *
@@ -417,6 +435,10 @@ iterative_solve_with_permut_fact( //
   proxsuite::linalg::veg::dynstack::DynStackMut stack{
     proxsuite::linalg::veg::from_slice_mut, qpwork.ldl_stack.as_mut()
   };
+  if (!valid_factorization(qpwork)) {
+    qpwork.dw_aug.setConstant(std::numeric_limits<T>::quiet_NaN());
+    return;
+  }
   qpwork.dw_aug.head(inner_pb_dim) = qpwork.rhs.head(inner_pb_dim);
   solve_linear_system(qpwork.dw_aug,
                       qpmodel,
@@ -900,12 +922,8 @@ primal_dual_newton_semi_smooth(const Settings<T>& qpsettings,
   */
   T err_in = 1.e6;
 
-  for (i64 iter = 0; iter <= qpsettings.max_iter_in; ++iter) {
-
-    if (iter == qpsettings.max_iter_in) {
-      qpresults.info.iter += qpsettings.max_iter_in + 1;
-      break;
-    }
+  for (i64 iter = 0; iter < qpsettings.max_iter_in; ++iter) {
+    ++qpresults.info.iter;
     proxsuite::linalg::veg::dynstack::DynStackMut stack{
       proxsuite::linalg::veg::from_slice_mut, qpwork.ldl_stack.as_mut()
     };
@@ -918,6 +936,10 @@ primal_dual_newton_semi_smooth(const Settings<T>& qpsettings,
                                            dense_backend,
                                            hessian_type,
                                            eps_int);
+    if (!valid_factorization(qpwork) || !qpwork.dw_aug.allFinite()) {
+      qpresults.info.status = QPSolverOutput::PROXQP_NUMERICAL_ERROR;
+      break;
+    }
 
     auto& Hdx = qpwork.Hdx;
     auto& Adx = qpwork.Adx;
@@ -963,8 +985,12 @@ primal_dual_newton_semi_smooth(const Settings<T>& qpsettings,
         qpmodel, qpresults, qpwork, qpsettings, n_constraints);
     }
     auto alpha = qpwork.alpha;
+    if (!std::isfinite(alpha) || alpha < T(0) || !Hdx.allFinite() ||
+        !Adx.allFinite() || !Cdx.allFinite()) {
+      qpresults.info.status = QPSolverOutput::PROXQP_NUMERICAL_ERROR;
+      break;
+    }
     if (infty_norm(alpha * qpwork.dw_aug) < 1.E-11 && iter > 0) {
-      qpresults.info.iter += iter + 1;
       break;
       /* to put in debuger mode
       if (qpsettings.verbose) {
@@ -1001,8 +1027,18 @@ primal_dual_newton_semi_smooth(const Settings<T>& qpsettings,
         break;
     }
 
+    if (!finite_iterate(qpresults) || !qpresults.se.allFinite() ||
+        !qpresults.si.allFinite() || !qpwork.dual_residual_scaled.allFinite() ||
+        !qpwork.primal_residual_in_scaled_up.allFinite()) {
+      qpresults.info.status = QPSolverOutput::PROXQP_NUMERICAL_ERROR;
+      break;
+    }
     err_in = dense::compute_inner_loop_saddle_point(
       qpmodel, qpresults, qpwork, qpsettings);
+    if (!std::isfinite(err_in) || !qpwork.active_part_z.allFinite()) {
+      qpresults.info.status = QPSolverOutput::PROXQP_NUMERICAL_ERROR;
+      break;
+    }
     /* for debug
     if (qpsettings.verbose) {
             std::cout << "           " << iter << "              " <<
@@ -1045,17 +1081,14 @@ primal_dual_newton_semi_smooth(const Settings<T>& qpsettings,
       if (is_primal_infeasible) {
         qpresults.info.status = QPSolverOutput::PROXQP_PRIMAL_INFEASIBLE;
         if (!qpsettings.primal_infeasibility_solving) {
-          qpresults.info.iter += iter + 1;
           break;
         }
       } else if (is_dual_infeasible) {
         qpresults.info.status = QPSolverOutput::PROXQP_DUAL_INFEASIBLE;
-        qpresults.info.iter += iter + 1;
         break;
       }
     }
     if (err_in <= eps_int) {
-      qpresults.info.iter += iter + 1;
       break;
     }
   }
@@ -1097,6 +1130,10 @@ qp_solve( //
   RowMat test(2,2); // test it is full of nan for debug
   std::cout << "test " << test << std::endl;
   */
+  const auto initial_guess =
+    qpresults.info.status == QPSolverOutput::PROXQP_NUMERICAL_ERROR
+      ? InitialGuessStatus::NO_INITIAL_GUESS
+      : qpsettings.initial_guess;
   PROXSUITE_EIGEN_MALLOC_NOT_ALLOWED();
   isize n_constraints(qpmodel.n_in);
   if (box_constraints) {
@@ -1117,7 +1154,7 @@ qp_solve( //
   // std::cout << "qpwork.dirty " << qpwork.dirty << std::endl;
   if (qpwork.dirty) { // the following is used when a solve has already been
                       // executed (and without any intermediary model update)
-    switch (qpsettings.initial_guess) {
+    switch (initial_guess) {
       case InitialGuessStatus::EQUALITY_CONSTRAINED_INITIAL_GUESS: {
         qpwork.cleanup(box_constraints);
         qpresults.cleanup(qpsettings);
@@ -1180,8 +1217,7 @@ qp_solve( //
         break;
       }
     }
-    if (qpsettings.initial_guess !=
-        InitialGuessStatus::WARM_START_WITH_PREVIOUS_RESULT) {
+    if (initial_guess != InitialGuessStatus::WARM_START_WITH_PREVIOUS_RESULT) {
       switch (hessian_type) {
         case HessianType::Zero:
           break;
@@ -1208,7 +1244,7 @@ qp_solve( //
       proxsuite::proxqp::dense::setup_factorization(
         qpwork, qpmodel, qpresults, dense_backend, hessian_type);
     }
-    switch (qpsettings.initial_guess) {
+    switch (initial_guess) {
       case InitialGuessStatus::EQUALITY_CONSTRAINED_INITIAL_GUESS: {
         compute_equality_constrained_initial_guess(qpwork,
                                                    qpsettings,
@@ -1260,7 +1296,7 @@ qp_solve( //
     }
   } else { // the following is used for a first solve after initializing or
            // updating the Qp object
-    switch (qpsettings.initial_guess) {
+    switch (initial_guess) {
       case InitialGuessStatus::EQUALITY_CONSTRAINED_INITIAL_GUESS: {
         proxsuite::proxqp::dense::setup_factorization(
           qpwork, qpmodel, qpresults, dense_backend, hessian_type);
@@ -1388,6 +1424,10 @@ qp_solve( //
   T scaled_eps(qpsettings.eps_abs);
 
   for (i64 iter = 0; iter < qpsettings.max_iter; ++iter) {
+    if (!valid_factorization(qpwork) || !finite_iterate(qpresults)) {
+      qpresults.info.status = QPSolverOutput::PROXQP_NUMERICAL_ERROR;
+      break;
+    }
 
     // compute primal residual
 
@@ -1420,6 +1460,13 @@ qp_solve( //
     qpresults.info.pri_res = primal_feasibility_lhs;
     qpresults.info.dua_res = dual_feasibility_lhs;
     qpresults.info.duality_gap = duality_gap;
+    if (!std::isfinite(qpresults.info.pri_res) ||
+        !std::isfinite(qpresults.info.dua_res) || !std::isfinite(duality_gap) ||
+        !qpresults.se.allFinite() || !qpresults.si.allFinite() ||
+        !qpwork.dual_residual_scaled.allFinite()) {
+      qpresults.info.status = QPSolverOutput::PROXQP_NUMERICAL_ERROR;
+      break;
+    }
 
     T new_bcl_mu_in(qpresults.info.mu_in);
     T new_bcl_mu_eq(qpresults.info.mu_eq);
@@ -1568,6 +1615,9 @@ qp_solve( //
                                    hessian_type,
                                    bcl_eta_in);
 
+    if (qpresults.info.status == QPSolverOutput::PROXQP_NUMERICAL_ERROR) {
+      break;
+    }
     if ((qpresults.info.status == QPSolverOutput::PROXQP_PRIMAL_INFEASIBLE &&
          !qpsettings.primal_infeasibility_solving) ||
         qpresults.info.status == QPSolverOutput::PROXQP_DUAL_INFEASIBLE) {
@@ -1623,6 +1673,13 @@ qp_solve( //
     qpresults.info.pri_res = primal_feasibility_lhs_new;
     qpresults.info.dua_res = dual_feasibility_lhs_new;
     qpresults.info.duality_gap = duality_gap;
+    if (!std::isfinite(qpresults.info.pri_res) ||
+        !std::isfinite(qpresults.info.dua_res) || !std::isfinite(duality_gap) ||
+        !qpresults.se.allFinite() || !qpresults.si.allFinite() ||
+        !qpwork.dual_residual_scaled.allFinite()) {
+      qpresults.info.status = QPSolverOutput::PROXQP_NUMERICAL_ERROR;
+      break;
+    }
 
     is_primal_feasible =
       primal_feasibility_lhs_new <=
@@ -1711,6 +1768,29 @@ qp_solve( //
       new_bcl_mu_eq_inv = qpsettings.cold_reset_mu_eq_inv;
     }
 
+    // Feasibility alone cannot drive BCL when opposite multipliers on
+    // nearly coincident bounds cancel in stationarity. If the requested gap
+    // is still open, reduce the dual proximal penalties so complementarity
+    // can improve instead of retaining a large mu for the whole budget.
+    if (qpsettings.check_duality_gap && is_primal_feasible &&
+        is_dual_feasible &&
+        std::abs(qpresults.info.duality_gap) >
+          qpsettings.eps_duality_gap_abs +
+            qpsettings.eps_duality_gap_rel * rhs_duality_gap) {
+      new_bcl_mu_in =
+        std::max(qpresults.info.mu_in * qpsettings.mu_update_factor,
+                 qpsettings.mu_min_in);
+      new_bcl_mu_eq =
+        std::max(qpresults.info.mu_eq * qpsettings.mu_update_factor,
+                 qpsettings.mu_min_eq);
+      new_bcl_mu_in_inv =
+        std::min(qpresults.info.mu_in_inv * qpsettings.mu_update_inv_factor,
+                 qpsettings.mu_max_in_inv);
+      new_bcl_mu_eq_inv =
+        std::min(qpresults.info.mu_eq_inv * qpsettings.mu_update_inv_factor,
+                 qpsettings.mu_max_eq_inv);
+    }
+
     /// effective mu upddate
 
     if (qpresults.info.mu_in != new_bcl_mu_in ||
@@ -1767,6 +1847,15 @@ qp_solve( //
     qpresults.info.objValue += (qpmodel.g).dot(qpresults.x);
   }
 
+  if (!finite_iterate(qpresults) || !std::isfinite(qpresults.info.objValue)) {
+    qpresults.info.status = QPSolverOutput::PROXQP_NUMERICAL_ERROR;
+  }
+  // Residuals from before a failed Newton step are not a convergence result.
+  if (qpresults.info.status == QPSolverOutput::PROXQP_NUMERICAL_ERROR) {
+    qpresults.info.pri_res = std::numeric_limits<T>::infinity();
+    qpresults.info.dua_res = std::numeric_limits<T>::infinity();
+    qpresults.info.duality_gap = std::numeric_limits<T>::infinity();
+  }
   if (qpsettings.compute_timings) {
     qpresults.info.solve_time = qpwork.timer.elapsed().user; // in microseconds
     qpresults.info.run_time =
@@ -1783,8 +1872,7 @@ qp_solve( //
     std::cout << "objective:      " << qpresults.info.objValue << std::endl;
     switch (qpresults.info.status) {
       case QPSolverOutput::PROXQP_SOLVED: {
-        std::cout << "status:         "
-                  << "Solved" << std::endl;
+        std::cout << "status:         " << "Solved" << std::endl;
         break;
       }
       case QPSolverOutput::PROXQP_MAX_ITER_REACHED: {
@@ -1793,23 +1881,24 @@ qp_solve( //
         break;
       }
       case QPSolverOutput::PROXQP_PRIMAL_INFEASIBLE: {
-        std::cout << "status:         "
-                  << "Primal infeasible" << std::endl;
+        std::cout << "status:         " << "Primal infeasible" << std::endl;
         break;
       }
       case QPSolverOutput::PROXQP_DUAL_INFEASIBLE: {
-        std::cout << "status:         "
-                  << "Dual infeasible" << std::endl;
+        std::cout << "status:         " << "Dual infeasible" << std::endl;
         break;
       }
       case QPSolverOutput::PROXQP_SOLVED_CLOSEST_PRIMAL_FEASIBLE: {
-        std::cout << "status:         "
-                  << "Solved closest primal feasible" << std::endl;
+        std::cout << "status:         " << "Solved closest primal feasible"
+                  << std::endl;
+        break;
+      }
+      case QPSolverOutput::PROXQP_NUMERICAL_ERROR: {
+        std::cout << "status:         Numerical error" << std::endl;
         break;
       }
       case QPSolverOutput::PROXQP_NOT_RUN: {
-        std::cout << "status:         "
-                  << "Solver not run" << std::endl;
+        std::cout << "status:         " << "Solver not run" << std::endl;
         break;
       }
     }

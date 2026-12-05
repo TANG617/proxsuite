@@ -366,6 +366,12 @@ primal_dual_ls(const Model<T>& qpmodel,
 
   const T machine_eps = std::numeric_limits<T>::epsilon();
 
+  // A zero direction has a constant merit function: any step is a minimizer.
+  // Avoid the otherwise undefined -0/0 when the inner solve has stagnated.
+  if (qpwork.dw_aug.isZero(T(0))) {
+    qpwork.alpha = T(0);
+    return;
+  }
   qpwork.alpha = T(1);
   T alpha_(1.);
 
@@ -377,14 +383,15 @@ primal_dual_ls(const Model<T>& qpmodel,
 
   for (isize i = 0; i < n_constraints; i++) {
 
+    // The breakpoint equation divides by Cdx itself. Adding epsilon can
+    // cancel a valid negative direction exactly and changes the equation.
     if (qpwork.Cdx(i) != 0.) {
-      alpha_ =
-        -qpwork.primal_residual_in_scaled_up(i) / (qpwork.Cdx(i) + machine_eps);
-      if (alpha_ > machine_eps) {
+      alpha_ = -qpwork.primal_residual_in_scaled_up(i) / qpwork.Cdx(i);
+      if (std::isfinite(alpha_) && alpha_ > machine_eps) {
         qpwork.alphas.push(alpha_);
       }
-      alpha_ = -qpresults.si(i) / (qpwork.Cdx(i) + machine_eps);
-      if (alpha_ > machine_eps) {
+      alpha_ = -qpresults.si(i) / qpwork.Cdx(i);
+      if (std::isfinite(alpha_) && alpha_ > machine_eps) {
         qpwork.alphas.push(alpha_);
       }
     }
@@ -406,16 +413,38 @@ primal_dual_ls(const Model<T>& qpmodel,
     switch (qpsettings.merit_function_type) {
       case MeritFunctionType::GPDAL: {
         auto res = gpdal_derivative_results(
-          qpmodel, qpresults, qpwork, qpsettings, n_constraints, T(0));
-        qpwork.alpha = -res.b / res.a;
+          qpmodel, qpresults, qpwork, qpsettings, n_constraints, T(1));
+        qpwork.alpha = res.b >= T(0) && res.a >= T(0) ? T(0) : -res.b / res.a;
       } break;
       case MeritFunctionType::PDAL: {
         auto res = primal_dual_derivative_results(
-          qpmodel, qpresults, qpwork, n_constraints, T(0));
-        qpwork.alpha = -res.b / res.a;
+          qpmodel, qpresults, qpwork, n_constraints, T(1));
+        qpwork.alpha = res.b >= T(0) && res.a >= T(0) ? T(0) : -res.b / res.a;
       } break;
     }
     return;
+  }
+  // The first interval has constant curvature. If its stationary point is
+  // inside the interval, avoid evaluating an arbitrarily distant breakpoint
+  // (which may overflow although the minimizer is small and finite).
+  const T probe = std::min(T(1), qpwork.alphas[0] / T(2));
+  const auto initial =
+    qpsettings.merit_function_type == MeritFunctionType::GPDAL
+      ? gpdal_derivative_results(
+          qpmodel, qpresults, qpwork, qpsettings, n_constraints, probe)
+      : primal_dual_derivative_results(
+          qpmodel, qpresults, qpwork, n_constraints, probe);
+  if (initial.a > T(0) && std::isfinite(initial.a) &&
+      std::isfinite(initial.b)) {
+    const T root = -initial.b / initial.a;
+    if (initial.b >= T(0)) {
+      qpwork.alpha = T(0);
+      return;
+    }
+    if (std::isfinite(root) && root >= T(0) && root <= qpwork.alphas[0]) {
+      qpwork.alpha = root;
+      return;
+    }
   }
   ////////// STEP 2 ///////////
   auto infty = std::numeric_limits<T>::max();
@@ -531,9 +560,11 @@ primal_dual_ls(const Model<T>& qpmodel,
      * [last_alpha_neg,first_alpha_pos] and can be computed exactly as phi'
      * is an affine function in alpha
      */
-    qpwork.alpha = std::abs(alpha_last_neg -
-                            last_neg_grad * (alpha_first_pos - alpha_last_neg) /
-                              (first_pos_grad - last_neg_grad));
+    const T scale = std::max(std::abs(last_neg_grad), std::abs(first_pos_grad));
+    const T negative = last_neg_grad / scale;
+    const T positive = first_pos_grad / scale;
+    const T weight = -negative / (positive - negative);
+    qpwork.alpha = alpha_last_neg + weight * (alpha_first_pos - alpha_last_neg);
   }
 }
 

@@ -536,18 +536,16 @@ global_dual_residual(Results<T>& qpresults,
   ruiz.unscale_dual_in_place_in(
     VectorViewMut<T>{ from_eigen, qpresults.z.head(qpmodel.n_in) });
 
+  // The support function depends on the multiplier sign, not the previous
+  // Newton active set (which can be stale after a warm update).
   T zu =
-    helpers::select(qpwork.active_set_up.head(qpmodel.n_in),
-                    qpresults.z.head(qpmodel.n_in),
-                    0)
+    helpers::positive_part(qpresults.z.head(qpmodel.n_in))
       .dot(helpers::at_most(qpmodel.u, helpers::infinite_bound<T>::value()));
   rhs_duality_gap = std::max(rhs_duality_gap, std::abs(zu));
   duality_gap += zu;
 
   T zl =
-    helpers::select(qpwork.active_set_low.head(qpmodel.n_in),
-                    qpresults.z.head(qpmodel.n_in),
-                    0)
+    helpers::negative_part(qpresults.z.head(qpmodel.n_in))
       .dot(helpers::at_least(qpmodel.l, -helpers::infinite_bound<T>::value()));
   rhs_duality_gap = std::max(rhs_duality_gap, std::abs(zl));
   duality_gap += zl;
@@ -559,17 +557,13 @@ global_dual_residual(Results<T>& qpresults,
     ruiz.unscale_box_dual_in_place_in(
       VectorViewMut<T>{ from_eigen, qpresults.z.tail(qpmodel.dim) });
 
-    zu = helpers::select(qpwork.active_set_up.tail(qpmodel.dim),
-                         qpresults.z.tail(qpmodel.dim),
-                         0)
+    zu = helpers::positive_part(qpresults.z.tail(qpmodel.dim))
            .dot(helpers::at_most(qpmodel.u_box,
                                  helpers::infinite_bound<T>::value()));
     rhs_duality_gap = std::max(rhs_duality_gap, std::abs(zu));
     duality_gap += zu;
 
-    zl = helpers::select(qpwork.active_set_low.tail(qpmodel.dim),
-                         qpresults.z.tail(qpmodel.dim),
-                         0)
+    zl = helpers::negative_part(qpresults.z.tail(qpmodel.dim))
            .dot(helpers::at_least(qpmodel.l_box,
                                   -helpers::infinite_bound<T>::value()));
     rhs_duality_gap = std::max(rhs_duality_gap, std::abs(zl));

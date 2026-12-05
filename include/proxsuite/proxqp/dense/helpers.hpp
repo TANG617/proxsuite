@@ -519,6 +519,11 @@ setup( //
   const HessianType hessian_type)
 {
 
+  if (qpresults.info.status == QPSolverOutput::PROXQP_NUMERICAL_ERROR) {
+    qpresults.cleanup(qpsettings);
+    qpwork.cleanup(box_constraints);
+    qpwork.refactorize = true;
+  }
   switch (qpsettings.initial_guess) {
     case InitialGuessStatus::EQUALITY_CONSTRAINED_INITIAL_GUESS: {
       if (qpwork.proximal_parameter_update) {
